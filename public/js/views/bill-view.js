@@ -118,7 +118,7 @@ export default async function billView(el, { app, params }) {
           <summary class="btn btn-icon" aria-label="More actions">${icon('more')}</summary>
           <div class="menu-items">
             ${bill.customer_phone && !data.customer_is_demo && !data.clipboard_ready ? html`
-              <button type="button" data-action="wa-chat">${icon('message')}Open WhatsApp chat</button>` : ''}
+              <button type="button" data-action="wa-share">${icon('share')}Share PDF + message</button>` : ''}
             <button type="button" data-action="copy">${icon('link')}Copy bill link</button>
             ${isFinal && bill.balance > 0 ? html`<button type="button" data-action="copy-pay">${icon('wallet')}Copy payment link</button>` : ''}
             ${data.share_url ? html`
@@ -262,15 +262,18 @@ export default async function billView(el, { app, params }) {
         }
         break;
       case 'whatsapp':
-      case 'wa-chat':
+      case 'wa-share':
         await busy(b, async () => {
           try {
-            if (data.clipboard_ready) {
+            if (data.clipboard_ready && action === 'whatsapp') {
               await whatsappWithCopiedPdf();
               return;
             }
             const file = await pdfFile();
-            const chat = action === 'wa-chat';
+            // WhatsApp goes straight to the bill's number with the message, and saves the PDF to attach there: the
+            // share sheet lists only saved contacts and chats, and most customers are new numbers. Without the
+            // bill's number, it's the share sheet. ⋯ → Share PDF + message sends both through the share sheet.
+            const chat = action === 'whatsapp';
             noteSent(await shareOnWhatsApp(app.business, bill, { items: data.items, customerIsDemo: data.customer_is_demo, file, chat }), file, 'WhatsApp');
           } catch (err) {
             toastError(err);

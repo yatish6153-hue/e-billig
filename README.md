@@ -131,7 +131,11 @@ npm test
 
 **Download & share.**
 - An A4 bill (PDF or print) in the studio design.
-- Buttons for Download PDF, Print, Copy link and WhatsApp. WhatsApp opens a prefilled message (total, advance, balance and the bill link) addressed to the customer's WhatsApp number.
+- Buttons for WhatsApp, Email, Download PDF and Print. **WhatsApp** opens the chat of the bill's WhatsApp number with the whole message typed: items, total, advance, balance and how to pay by UPI.
+  - On the computer the app runs on, the PDF is copied too, so **Ctrl+V** in the chat attaches it.
+  - Online, or on a phone, the PDF is saved to your downloads: drag it into the chat (on a phone, 📎 → Document), or send it with **WhatsApp PDF** and pick the same chat.
+  - **⋯ → Share PDF + message** sends both together through the share window, where you choose the chat.
+- **Copy bill link** in the ⋯ menu gives the customer's link to the bill.
 - Share links use 192-bit random tokens, show only that one bill, are marked `noindex`, and can be **revoked or regenerated** at any time.
 
 **Customers pay the balance by UPI.**
