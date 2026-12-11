@@ -56,6 +56,32 @@ export function reviewUrl(value) {
   return s;
 }
 
+const NOT_PROFILES = new Set(['p', 'reel', 'reels', 'tv', 'stories', 'explore', 'accounts', 'direct']);
+
+/**
+ * The business's Instagram username (deveshstudio.in), from the username, @username or a link to the profile
+ * (instagram.com/…, with or without https:// or www., anything after the name dropped). Stored in lower case.
+ */
+export function instagram(value) {
+  const s = v.text(value, 'instagram', 'Instagram', { max: 200 });
+  if (!s) return '';
+  let name = s.replace(/^@/, '');
+  if (/[/:]/.test(s) || /^(www\.|m\.)?(instagram\.com|instagr\.am)$/i.test(s)) {
+    let url = null;
+    try {
+      url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    } catch {
+      // Not a link; refused below.
+    }
+    const host = url?.hostname.toLowerCase().replace(/^(www|m)\./, '');
+    name = host === 'instagram.com' || host === 'instagr.am' ? url.pathname.split('/')[1] || '' : '';
+  }
+  if (!/^(?!\.)(?!.*\.\.)[a-z0-9._]{1,30}(?<!\.)$/i.test(name) || NOT_PROFILES.has(name.toLowerCase())) {
+    throw v.badRequest('Enter your Instagram username, like deveshstudio.in, or the link to your profile.', 'instagram');
+  }
+  return name.toLowerCase();
+}
+
 /**
  * The product categories: the owner's list (in their order), then any other category an item uses, A to Z.
  * Names match without regard to case. counts: how many items (archived too) are in each.
@@ -80,7 +106,7 @@ export function productCategories(businessId) {
 }
 
 // Everything except the logo blob.
-export const BUSINESS_COLUMNS = `id, name, address, phone, email, website, review_url, gstin, logo_mime, logo_updated_at, currency,
+export const BUSINESS_COLUMNS = `id, name, address, phone, email, website, review_url, instagram, gstin, logo_mime, logo_updated_at, currency,
   invoice_prefix, next_invoice_no, tax_label, default_tax_rate, tax_rates, prices_include_tax, split_tax,
   round_off, default_with_gst, payment_details, upi_id, invoice_terms, tagline, bill_color, bill_header, expense_types,
   created_at, updated_at`;

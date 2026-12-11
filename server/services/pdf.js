@@ -333,12 +333,12 @@ export function renderInvoicePdf({ business, bill, items }, logo) {
       leftY += 12;
     }
   }
-  // Scan to pay the balance by UPI.
+  // Pay the balance by UPI: scan the QR code, or tap the box on a phone, which opens the upi:// link in a UPI app.
   if (upi) {
     const { size, dark } = qrMatrix(upi.link);
     const qs = 96;
     const cell = qs / (size + 8);
-    eyebrow('Scan to pay', M, leftY);
+    eyebrow('Tap or scan to pay', M, leftY);
     const qy = leftY + 12;
     doc.rect(M, qy, qs, qs).fill('#ffffff');
     for (let r = 0; r < size; r++) {
@@ -349,6 +349,7 @@ export function renderInvoicePdf({ business, bill, items }, logo) {
     doc.font('B').fontSize(13).fillColor(INK).text(money(upi.amount), tx, qy + 18, { width: 150, features: TNUM });
     doc.font('R').fontSize(8.5).fillColor(MUTED).text('Balance, by any UPI app', tx, qy + 38, { width: 150 });
     doc.font('S').fontSize(8.5).fillColor(INK).text(business.upi_id, tx, qy + 52, { width: 150 });
+    doc.link(M, qy, tx + 150 - M, qs, upi.link);
     leftY = qy + qs + 4;
   }
   y = Math.max(ty, leftY) + 22;
@@ -503,6 +504,13 @@ export function renderInvoicePdf({ business, bill, items }, logo) {
 
   doc.end();
   return doc;
+}
+
+/** The bill's PDF in one Buffer (an email's attachment, the copy put on the clipboard). */
+export async function invoicePdfBuffer(data, logo) {
+  const chunks = [];
+  for await (const chunk of renderInvoicePdf(data, logo)) chunks.push(chunk);
+  return Buffer.concat(chunks);
 }
 
 export function pdfFilename(bill) {

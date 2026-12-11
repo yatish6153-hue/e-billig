@@ -3,7 +3,7 @@ import { get, all, run, tx, nowIso } from '../db.js';
 import * as v from '../util.js';
 import { hashPassword } from '../auth.js';
 import {
-  getBusiness, serializeBusiness, productCategories, billColor, upiId, website, reviewUrl, invoicePrefix,
+  getBusiness, serializeBusiness, productCategories, billColor, upiId, website, reviewUrl, instagram, invoicePrefix,
 } from '../services/business.js';
 import { CURRENCIES } from '../../shared/format.js';
 import { seedDemoCatalog, removeDemoData } from '../seed.js';
@@ -26,6 +26,7 @@ router.put('/', (req, res) => {
     email: v.email(b.email, 'email', 'Email'),
     website: website(b.website),
     review_url: reviewUrl(b.review_url),
+    instagram: instagram(b.instagram),
     currency: v.oneOf(b.currency, Object.keys(CURRENCIES), 'currency', 'Currency'),
     invoice_prefix: prefix,
     next_invoice_no: v.integer(b.next_invoice_no, 'next_invoice_no', 'Next invoice number', { min: 1, max: 99_999_999 }),

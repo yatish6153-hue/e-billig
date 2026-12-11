@@ -467,6 +467,10 @@ const MIGRATIONS = [
   ALTER TABLE businesses ADD COLUMN backup_emailed_at TEXT;
   ALTER TABLE businesses ADD COLUMN backup_email_error TEXT NOT NULL DEFAULT '';
   `,
+  // v21 — the business's Instagram username, given in the message sent with bills.
+  `
+  ALTER TABLE businesses ADD COLUMN instagram TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 /** The schema version the app runs (PRAGMA user_version after every migration). */

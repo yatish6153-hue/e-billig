@@ -1,11 +1,14 @@
 // Bill page: the bill itself, its work (the customer's photos and the stage), Total / Advance / Balance, and a few actions.
 import { api } from '../lib/api.js';
-import { html, setHtml, raw, on } from '../lib/dom.js';
+import { html, setHtml, raw, on, isPhone } from '../lib/dom.js';
 import { icon } from '../lib/icons.js';
-import { toast, toastError, confirmDialog, openModal, busy, statusBadge, demoBadge } from '../lib/ui.js';
+import { toast, toastError, confirmDialog, openModal, busy, statusBadge, demoBadge, showFormError } from '../lib/ui.js';
 import { navigate } from '../lib/router.js';
 import { openPaymentForm } from '../components/payment-form.js';
-import { shareOnWhatsApp, copyShareLink, isLocalUrl, statusMessage, payableBalance } from '../components/share.js';
+import {
+  shareOnWhatsApp, shareByEmail, billPdf, copyShareLink, isLocalUrl, billMessageHtml, statusMessage, payableBalance,
+  sharePdfOnWhatsApp,
+} from '../components/share.js';
 import { stageLabel, STAGE_KEYS, PHOTO_SOURCES } from '/shared/tracking.js';
 import { stageButtons } from '../components/stages.js';
 import { photoStrip, openPhotos } from '../components/job-photos.js';
@@ -16,13 +19,69 @@ export default async function billView(el, { app, params }) {
   let data = await api(`/bills/${params.id}`);
   let warnedLocal = false;
   let toldUpi = false;
+  let pdf = { key: '', file: null };
 
-  /** A balance is due but there's no UPI ID yet, so shared bills can't carry a Pay now link — say so once. */
+  /**
+   * The bill's PDF to send, fetched as soon as the bill shows (and again when it changes), so a tap on WhatsApp or
+   * Email can open the share sheet at once: browsers only allow that straight after the tap.
+   */
+  function pdfFile() {
+    const key = JSON.stringify(data.bill);
+    if (pdf.key !== key || !pdf.file) {
+      const file = billPdf(data.bill);
+      pdf = { key, file };
+      file.catch(() => {
+        if (pdf.file === file) pdf.file = null;
+      });
+    }
+    return pdf.file;
+  }
+
+  /** A balance is due but there's no UPI ID yet, so neither the message nor the PDF says how to pay it — say so once. */
   function noteNoUpi() {
     const bill = data.bill;
     if (toldUpi || app.business.upi_id || bill.status !== 'finalized' || bill.balance <= 0) return;
     toldUpi = true;
-    toast('Add your UPI ID in Settings → Bills & payments, and shared bills will include a Pay now link for the balance.', 'info', { timeout: 9000 });
+    toast('Add your UPI ID in Settings → Bills & payments, and the message and PDF will show how to pay the balance by UPI.', 'info', { timeout: 9000 });
+  }
+
+  /** What to do next, after a bill was sent with the share sheet, or the chat opened and its PDF saved to attach. */
+  function noteSent(result, file, where, { pdfOnly = false } = {}) {
+    if (result === 'shared' && where === 'WhatsApp' && !pdfOnly) {
+      toast('The message was copied too: paste it if WhatsApp shows only the PDF.', 'info');
+    } else if (result === 'saved') {
+      const attach = where !== 'WhatsApp' ? 'attach it to the email'
+        : isPhone() ? 'in the chat, tap 📎 → Document to add it' : 'drag it into the WhatsApp chat to add it';
+      toast(`${file.name} is saved in your downloads: ${attach}.`, 'info', { timeout: 12000 });
+      if (where === 'WhatsApp' && data.customer_is_demo) toast('Demo customer numbers are samples, so choose who to send it to in WhatsApp.', 'info');
+    }
+    if (result !== 'cancelled') noteNoUpi();
+  }
+
+  /**
+   * On the computer eBilling runs on (clipboard_ready): the bill's PDF put on the clipboard, as File Explorer's Copy
+   * does, then the customer's chat opened with the message, where Ctrl+V attaches it: a link to a WhatsApp chat can't
+   * carry a file. If copying fails, the PDF is saved instead, to attach from the downloads.
+   */
+  async function whatsappWithCopiedPdf() {
+    const bill = data.bill;
+    const copying = api(`/bills/${bill.id}/copy-pdf`, { method: 'POST', body: {} });
+    let copied;
+    try {
+      // Browsers let a page open another app only soon after the tap, so a slow copy doesn't hold up the chat.
+      copied = await Promise.race([copying, new Promise((resolve) => setTimeout(resolve, 2500, null))]);
+    } catch (err) {
+      toastError(err);
+      const file = await pdfFile();
+      noteSent(await shareOnWhatsApp(app.business, bill, { items: data.items, customerIsDemo: data.customer_is_demo, file, chat: true }), file, 'WhatsApp');
+      return;
+    }
+    const say = ({ file }) => toast(`${file} is copied: in the WhatsApp chat, press Ctrl+V to attach it.`, 'info', { timeout: 15000 });
+    if (copied) say(copied);
+    else copying.then(say, toastError);
+    await shareOnWhatsApp(app.business, bill, { items: data.items, customerIsDemo: data.customer_is_demo });
+    if (data.customer_is_demo) toast('Demo customer numbers are samples, so choose who to send it to in WhatsApp.', 'info');
+    noteNoUpi();
   }
 
   /** Customers can't open links to this computer — say so once. */
@@ -49,11 +108,17 @@ export default async function billView(el, { app, params }) {
         <button type="button" class="btn btn-danger" data-action="delete">${icon('trash')}Delete draft</button>`
       : html`
         <button type="button" class="btn btn-whatsapp" data-action="whatsapp">${icon('message')}WhatsApp</button>
+        ${data.clipboard_ready
+          ? html`<button type="button" class="btn btn-whatsapp-soft" data-action="copy-pdf" title="Copy the bill’s PDF, to paste in a WhatsApp chat with Ctrl+V">${icon('copy')}Copy PDF</button>`
+          : html`<button type="button" class="btn btn-whatsapp-soft" data-action="wa-pdf" title="Send only the bill’s PDF on WhatsApp">${icon('file')}WhatsApp PDF</button>`}
+        <button type="button" class="btn" data-action="email">${icon('mail')}Email</button>
         <a class="btn" href="${pdfHref}" download>${icon('download')}PDF</a>
         <button type="button" class="btn" data-action="print">${icon('printer')}Print</button>
         <details class="menu">
           <summary class="btn btn-icon" aria-label="More actions">${icon('more')}</summary>
           <div class="menu-items">
+            ${bill.customer_phone && !data.customer_is_demo && !data.clipboard_ready ? html`
+              <button type="button" data-action="wa-chat">${icon('message')}Open WhatsApp chat</button>` : ''}
             <button type="button" data-action="copy">${icon('link')}Copy bill link</button>
             ${isFinal && bill.balance > 0 ? html`<button type="button" data-action="copy-pay">${icon('wallet')}Copy payment link</button>` : ''}
             ${data.share_url ? html`
@@ -128,6 +193,7 @@ export default async function billView(el, { app, params }) {
         <div class="view-invoice print-area">${raw(renderInvoiceHtml({ ...data, logoUrl: data.business.logo_url }))}</div>
         <div class="stack">${workCard}${moneyCard}</div>
       </div>`);
+    if (!isDraft) pdfFile();
   }
 
   async function setStage(stage) {
@@ -196,15 +262,62 @@ export default async function billView(el, { app, params }) {
         }
         break;
       case 'whatsapp':
+      case 'wa-chat':
+        await busy(b, async () => {
+          try {
+            if (data.clipboard_ready) {
+              await whatsappWithCopiedPdf();
+              return;
+            }
+            const file = await pdfFile();
+            const chat = action === 'wa-chat';
+            noteSent(await shareOnWhatsApp(app.business, bill, { items: data.items, customerIsDemo: data.customer_is_demo, file, chat }), file, 'WhatsApp');
+          } catch (err) {
+            toastError(err);
+          }
+        });
+        break;
+      case 'copy-pdf':
+        // On the computer eBilling runs on: the PDF on the clipboard as a file, for Ctrl+V in a WhatsApp chat.
+        await busy(b, async () => {
+          try {
+            const { file } = await api(`/bills/${bill.id}/copy-pdf`, { method: 'POST', body: {} });
+            toast(`${file} is copied: in the WhatsApp chat, press Ctrl+V to add it.`, 'success', { timeout: 12000 });
+            noteNoUpi();
+          } catch (err) {
+            toastError(err.code === 'COPY_FAILED' ? new Error(`${err.message} Download it with the PDF button instead.`) : err);
+          }
+        });
+        break;
+      case 'wa-pdf':
+        // Only the PDF: the share sheet hands WhatsApp the file itself; without one, it's saved and the chat opened.
+        await busy(b, async () => {
+          try {
+            const file = await pdfFile();
+            noteSent(await sharePdfOnWhatsApp(bill, { file, customerIsDemo: data.customer_is_demo }), file, 'WhatsApp', { pdfOnly: true });
+          } catch (err) {
+            toastError(err);
+          }
+        });
+        break;
+      case 'email':
+        if (data.mail_ready) {
+          openEmailDialog();
+          break;
+        }
+        await busy(b, async () => {
+          try {
+            const file = await pdfFile();
+            noteSent(await shareByEmail(app.business, bill, { to: data.customer_is_demo ? '' : bill.customer_email, items: data.items, file }), file, 'email');
+          } catch (err) {
+            toastError(err);
+          }
+        });
+        break;
       case 'track-wa':
         try {
-          data.share_url = await shareOnWhatsApp(app.business, { ...bill, share_url: data.share_url }, {
-            customerIsDemo: data.customer_is_demo, message: action === 'track-wa' ? statusMessage : undefined,
-          });
-          render();
+          await shareOnWhatsApp(app.business, bill, { customerIsDemo: data.customer_is_demo, message: statusMessage });
           if (data.customer_is_demo) toast('Demo customer numbers are samples, so choose who to send it to in WhatsApp.', 'info');
-          noteIfLocal(data.share_url);
-          noteNoUpi();
         } catch (err) {
           toastError(err);
         }
@@ -296,6 +409,37 @@ export default async function billView(el, { app, params }) {
       confirmText: 'Delete bill',
       danger: true,
     };
+  }
+
+  /** Email the bill from the server's mailbox: the customer's address, the message and the PDF it attaches. */
+  function openEmailDialog() {
+    const bill = data.bill;
+    const replyTo = app.business.email;
+    openModal({
+      title: `Email ${bill.invoice_no}`,
+      form: true,
+      body: html`
+        <div class="field"><label for="email_to">To</label>
+          <input class="input" id="email_to" type="email" name="to" value="${data.customer_is_demo ? '' : bill.customer_email}"
+            maxlength="254" required autocomplete="off" spellcheck="false" placeholder="customer@example.com"></div>
+        <div class="field"><label>Message</label>
+          <div class="email-preview">${raw(billMessageHtml(app.business, bill, data.items))}</div>
+          <span class="field-hint">${icon('file', 'sm')} The bill’s PDF is attached.${replyTo ? ` Replies go to ${replyTo}.` : ''}</span></div>`,
+      footer: html`<button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">${icon('mail')}Send email</button>`,
+      onSubmit: async (form, m, submitter) => {
+        await busy(submitter, async () => {
+          try {
+            const res = await api(`/bills/${bill.id}/email`, { method: 'POST', body: { to: form.elements.namedItem('to').value } });
+            m.close();
+            toast(`${bill.invoice_no} emailed to ${res.sent_to}.`);
+            noteNoUpi();
+          } catch (err) {
+            showFormError(form, err);
+          }
+        });
+      },
+    });
   }
 
   function openCancelDialog() {

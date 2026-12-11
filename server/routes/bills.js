@@ -8,6 +8,10 @@ import {
 import { renderInvoicePdf, pdfFilename } from '../services/pdf.js';
 import { setStage, stageHistory } from '../services/tracking.js';
 import { listPhotos, addPhoto, deletePhoto, photoFile, sendPhoto } from '../services/photos.js';
+import { emailBill } from '../services/bill-email.js';
+import { mailReady } from '../services/mail.js';
+import { clipboardReady, copyBillPdf } from '../services/clipboard.js';
+import { DEMO_ACCOUNT } from '../seed.js';
 import { shareUrl } from '../public-url.js';
 import { isoDate } from '../../shared/format.js';
 import { STAGE_KEYS } from '../../shared/tracking.js';
@@ -20,6 +24,9 @@ function ownedBill(req) {
   if (!bill) throw v.notFound('Bill');
   return bill;
 }
+
+/** The shared demo login: its password is public, so it doesn't send email from the server's mailbox. */
+const isDemoLogin = (req) => req.user.email === DEMO_ACCOUNT.email;
 
 function billDetail(req, billId) {
   const bill = get('SELECT * FROM bills WHERE id = ? AND business_id = ?', billId, req.businessId);
@@ -37,6 +44,8 @@ function billDetail(req, billId) {
   data.photos = listPhotos(req.businessId, bill.id);
   data.share_url = bill.share_token ? shareUrl(req, bill.share_token) : null;
   delete data.bill.share_token;
+  data.mail_ready = mailReady() && !isDemoLogin(req);
+  data.clipboard_ready = clipboardReady(req);
   return data;
 }
 
@@ -203,6 +212,26 @@ router.post('/:id/share', (req, res) => {
 router.delete('/:id/share', (req, res) => {
   revokeShare(req.businessId, ownedBill(req).id);
   res.json({ share_url: null });
+});
+
+// The bill emailed to the customer { to }, its PDF attached (services/bill-email.js).
+router.post('/:id/email', async (req, res) => {
+  const bill = ownedBill(req);
+  if (isDemoLogin(req)) {
+    throw new v.HttpError(403, 'The demo login can’t send email. Sign in with your own account to email bills.', { code: 'DEMO_NO_EMAIL' });
+  }
+  const to = v.email((req.body || {}).to, 'to', 'Email', { required: true });
+  res.json(await emailBill(bill, to));
+});
+
+// The bill's PDF put on the clipboard, for Ctrl+V in a WhatsApp chat: only for a browser on the computer eBilling
+// runs on (services/clipboard.js).
+router.post('/:id/copy-pdf', async (req, res) => {
+  const bill = ownedBill(req);
+  if (!clipboardReady(req)) {
+    throw new v.HttpError(409, 'The PDF can be copied only on the computer eBilling runs on.', { code: 'NO_CLIPBOARD' });
+  }
+  res.json(await copyBillPdf(bill));
 });
 
 router.get('/:id/pdf', (req, res) => {

@@ -42,6 +42,9 @@ export default async function settings(el, { app }) {
               <div class="field"><label>Email</label><input class="input" name="email" type="email" value="${b.email}" maxlength="254"></div>
               <div class="field span-all"><label>Website</label>
                 <input class="input" name="website" value="${b.website}" maxlength="120" placeholder="e.g. www.yourstudio.com" autocomplete="off" spellcheck="false"></div>
+              <div class="field span-all"><label for="instagram">Instagram</label>
+                <input class="input" id="instagram" name="instagram" value="${b.instagram}" maxlength="200" placeholder="e.g. deveshstudio.in, or the link to your profile" autocomplete="off" spellcheck="false">
+                <span class="field-hint">Given with your website and Google review link in the message sent with bills on WhatsApp and by email.</span></div>
               <div class="field span-all"><label>Address</label>
                 <textarea class="input" name="address" rows="3" maxlength="500">${b.address}</textarea>
                 <span class="field-hint">Your phone, email, website and address are printed at the bottom of every bill.</span></div>
@@ -94,10 +97,10 @@ export default async function settings(el, { app }) {
                 <span class="field-hint" data-next-preview></span></div>
               <div class="field span-all"><label>UPI ID for payments</label>
                 <input class="input" name="upi_id" value="${b.upi_id}" maxlength="100" placeholder="e.g. deveshstudio@okaxis" autocomplete="off" spellcheck="false">
-                <span class="field-hint">Bills you share include a <strong>Pay now</strong> link: the customer's UPI app (Google Pay, PhonePe, Paytm…) opens with the balance filled in. The PDF gets a QR code to scan.</span></div>
+                <span class="field-hint">Bills sent on WhatsApp or by email say how to pay the balance by UPI, and the PDF gets a QR code that customers tap or scan with any UPI app (Google Pay, PhonePe, Paytm…), with the amount filled in.</span></div>
               <div class="field span-all"><label>Google review link</label>
                 <input class="input" name="review_url" value="${b.review_url}" maxlength="300" placeholder="e.g. https://g.page/r/…/review" autocomplete="off" spellcheck="false">
-                <span class="field-hint">Bills get a <strong>Review us on Google</strong> box with a button that opens this link.</span></div>
+                <span class="field-hint">Bills get a <strong>Review us on Google</strong> box with a button that opens this link, and the message sent with them gives it too.</span></div>
               <div class="field span-all"><label>Payment details</label>
                 <textarea class="input" name="payment_details" rows="2" maxlength="500" placeholder="e.g. Bank: A/c 1234, IFSC ABCD0001234">${b.payment_details}</textarea>
                 <span class="field-hint">Printed on bills so customers know how to pay.</span></div>

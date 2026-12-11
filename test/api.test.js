@@ -12,6 +12,9 @@ import { ensureDemoAccount, DEMO_ACCOUNT } from '../server/seed.js';
 import { BACKUP_TABLES, NOT_IN_BACKUP } from '../server/services/backup.js';
 import { backupEmailDue } from '../server/services/backup-email.js';
 import { setMailTransport } from '../server/services/mail.js';
+import { EMAILS_PER_HOUR } from '../server/services/bill-email.js';
+import { setClipboardCopier, isSameComputer } from '../server/services/clipboard.js';
+import { formatDate } from '../shared/format.js';
 
 let server;
 let base;
@@ -277,7 +280,10 @@ test('pay the balance by UPI from the bill link', async () => {
   assert.match(await page(), new RegExp(`<a class="public-btn public-btn-pay" href="${path}/pay">Pay now by UPI</a>`));
   const pdf = await fetch(`${base}${path}/pdf`);
   assert.equal(pdf.headers.get('content-type'), 'application/pdf');
-  assert.ok((await pdf.arrayBuffer()).byteLength > 5000);
+  const pdfText = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+  assert.ok(pdfText.length > 5000);
+  assert.match(pdfText, /\/URI \(upi:\/\/pay\?pa=studio@okaxis&pn=Test%20Shop%20\d+&am=4000\.00&cu=INR&tn=Bill%20INV-0001\)/,
+    'a tap on the QR code in the PDF opens a UPI app');
 
   // Paid in full: nothing is left to pay.
   await c.post(`/api/bills/${draft.id}/payments`, { amount: 400000, method: 'online', paid_on: today });
@@ -684,6 +690,22 @@ test('settings: business details, numbering, UPI ID and logo validation', async 
     assert.equal(r.data.error.field, 'review_url');
   }
   assert.equal((await c.put('/api/settings', { ...saved.data.business, review_url: '' })).data.business.review_url, '');
+
+  // Instagram: the username, from the username, @username or a link to the profile.
+  const instagrams = [
+    ['@DeveshStudio.in', 'deveshstudio.in'], ['https://www.instagram.com/deveshstudio.in/?igsh=abc123', 'deveshstudio.in'],
+    ['instagram.com/devesh_studio', 'devesh_studio'], ['', ''],
+  ];
+  for (const [typed, name] of instagrams) {
+    const r = await c.put('/api/settings', { ...saved.data.business, instagram: typed });
+    assert.equal(r.status, 200, typed);
+    assert.equal(r.data.business.instagram, name, typed);
+  }
+  for (const typed of ['not a name!', 'https://facebook.com/devesh', 'instagram.com', 'https://instagram.com/p/C0abc', '.devesh', 'a'.repeat(31), 'javascript:alert(1)']) {
+    const r = await c.put('/api/settings', { ...saved.data.business, instagram: typed });
+    assert.equal(r.status, 400, typed);
+    assert.equal(r.data.error.field, 'instagram');
+  }
 
   // Bill design: tagline, colour and header style.
   assert.equal(base.bill_color, '#f26b1d');
@@ -1600,13 +1622,14 @@ test('backup and restore: files that are not backups, and a backup changed by ha
   };
   try {
     // Links that aren't web links are dropped on the way in, as when typed into the app.
-    const changed = edit(`UPDATE businesses SET review_url = 'javascript:alert(1)', website = 'javascript:alert(1)', upi_id = '<b>';
+    const changed = edit(`UPDATE businesses SET review_url = 'javascript:alert(1)', website = 'javascript:alert(1)', upi_id = '<b>',
+        instagram = 'javascript:alert(1)';
       UPDATE bookings SET links = '[{"id":"a","type":"other","url":"javascript:alert(1)"},{"id":"b","type":"other","url":"https://ok.example.com/f"}]'`);
     const checked = await c.send('/api/backup/check', changed);
     assert.equal(checked.status, 200, JSON.stringify(checked.data));
     const res = await c.post('/api/backup/restore', { upload: checked.data.upload });
     assert.equal(res.status, 200, JSON.stringify(res.data));
-    assert.deepEqual([res.data.business.review_url, res.data.business.website, res.data.business.upi_id], ['', '', '']);
+    assert.deepEqual([res.data.business.review_url, res.data.business.website, res.data.business.upi_id, res.data.business.instagram], ['', '', '', '']);
     const [bk] = (await c.get(`/api/bookings?today=${today}`)).data.bookings;
     assert.deepEqual(bk.links.map((l) => l.url), ['https://ok.example.com/f']);
 
@@ -1714,6 +1737,135 @@ test('backup by email: where to, sent now with the file attached, which restores
     assert.match((await d.get('/api/backup/email')).data.error, /login was refused/);
   } finally {
     setMailTransport(null);
+  }
+});
+
+test('email a bill: the message with its PDF attached and no link to the app; checks and limits', async () => {
+  const c = await newBusiness();
+  const p = await newProduct(c, { selling_price: 500000, tax_rate: 0 });
+  const bill = (await c.post('/api/bills', { bill_date: today, customer_name: 'Asha', items: [line(p, 1)] })).data.bill;
+  const email = (to, who = c) => who.post(`/api/bills/${bill.id}/email`, { to });
+  assert.equal((await email('asha@example.com')).status, 400, 'a draft has no number yet');
+  await c.post(`/api/bills/${bill.id}/finalize`, { payment: { amount: 100000, method: 'cash' } });
+  // Until the server has an email account, it says so (the browser then uses the device's share sheet).
+  assert.equal((await c.get(`/api/bills/${bill.id}`)).data.mail_ready, false);
+  let r = await email('asha@example.com');
+  assert.equal(r.status, 503);
+  assert.equal(r.data.error.code, 'MAIL_NOT_SET_UP');
+
+  const settings = (await c.get('/api/settings')).data.business;
+  await c.put('/api/settings', {
+    ...settings, upi_id: 'studio@okaxis', email: 'studio@example.com', review_url: 'https://g.page/r/abc/review',
+    instagram: '@Test.Studio', website: 'www.teststudio.com',
+  });
+  const sent = [];
+  setMailTransport({ async sendMail(m) { sent.push(m); return {}; } });
+  try {
+    assert.equal((await c.get(`/api/bills/${bill.id}`)).data.mail_ready, true);
+    assert.equal((await email('not-an-email')).data.error.field, 'to');
+    assert.equal((await email('')).data.error.field, 'to');
+    assert.equal((await email('x@example.com', await newBusiness())).status, 404, 'another business’s bill');
+
+    r = await email(' Asha@Example.com ');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.sent_to, 'asha@example.com');
+    const [mail] = sent;
+    assert.deepEqual([mail.to, mail.replyTo, mail.from.address], ['asha@example.com', 'studio@example.com', 'backups@test.example']);
+    assert.match(mail.from.name, /^Test Shop \d+$/);
+    assert.match(mail.subject, /^Your invoice from Test Shop \d+ \(INV-0001\)$/);
+    assert.match(mail.text, new RegExp([
+      '^🙏 Thank you for choosing Test Shop \\d+! ❤️', '', 'Dear Asha,', '', '📄 Your invoice is attached\\.', '',
+      `🧾 INV-0001 · ${formatDate(today)}`, '01\\. Widget \\d+', '1 pcs × ₹5,000\\.00 = ₹5,000\\.00', '',
+      'Total: ₹5,000\\.00', 'Advance: ₹1,000\\.00', 'Balance: ₹4,000\\.00', '',
+      '💳 Pay ₹4,000\\.00 by UPI', 'UPI ID: studio@okaxis', 'Or tap the QR code in the PDF\\.', '',
+      '⭐ Google Review:', 'https://g\\.page/r/abc/review', '', '📸 Instagram:', 'https://instagram\\.com/test\\.studio', '',
+      '🌐 www\\.teststudio\\.com', '', '– Team Test Shop \\d+$',
+    ].join('\n'), 'u'));
+    assert.match(mail.html, /🙏 <strong>Thank you for choosing Test Shop \d+!<\/strong> ❤️/);
+    assert.match(mail.html, /📸 Instagram:<br><a href="https:\/\/instagram\.com\/test\.studio"/);
+    assert.match(mail.html, /🧾 <strong>INV-0001<\/strong> · [^<]+<br>01\. Widget \d+<br>1 pcs × ₹5,000\.00 = ₹5,000\.00<\/p>/);
+    assert.match(mail.html, /<strong>Total: ₹5,000\.00<\/strong><br>Advance: ₹1,000\.00<br><strong>Balance: ₹4,000\.00<\/strong>/);
+    assert.doesNotMatch(mail.text + mail.html, /\/i\//, 'no link to the app');
+    assert.deepEqual([mail.attachments.length, mail.attachments[0].filename, mail.attachments[0].contentType], [1, 'INV-0001.pdf', 'application/pdf']);
+    assert.equal(mail.attachments[0].content.subarray(0, 5).toString(), '%PDF-');
+
+    // A failure is said in plain words.
+    setMailTransport({ async sendMail() { throw Object.assign(new Error('Invalid login: 535-5.7.8'), { code: 'EAUTH' }); } });
+    r = await email('asha@example.com');
+    assert.equal(r.status, 502);
+    assert.match(r.data.error.message, /login was refused/);
+
+    // Up to EMAILS_PER_HOUR an hour a business, so an account can't send mail in bulk.
+    setMailTransport({ async sendMail() { return {}; } });
+    for (let i = 2; i < EMAILS_PER_HOUR; i++) assert.equal((await email('asha@example.com')).status, 200);
+    r = await email('asha@example.com');
+    assert.equal(r.status, 429);
+    assert.equal(r.data.error.code, 'TOO_MANY_EMAILS');
+
+    // The shared demo login, whose password is public, doesn't send email.
+    await ensureDemoAccount();
+    const demo = client();
+    assert.equal((await demo.post('/api/auth/login', DEMO_ACCOUNT)).status, 200);
+    const demoProduct = await newProduct(demo, { selling_price: 10000, tax_rate: 0 });
+    const demoBill = (await demo.post('/api/bills', { bill_date: today, items: [line(demoProduct, 1)] })).data.bill;
+    assert.equal((await demo.post(`/api/bills/${demoBill.id}/finalize`, {})).status, 200);
+    assert.equal((await demo.get(`/api/bills/${demoBill.id}`)).data.mail_ready, false);
+    r = await demo.post(`/api/bills/${demoBill.id}/email`, { to: 'someone@example.com' });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.error.code, 'DEMO_NO_EMAIL');
+  } finally {
+    setMailTransport(null);
+  }
+});
+
+test('copy a bill’s PDF to the clipboard for Ctrl+V in a WhatsApp chat, only on the computer eBilling runs on', async () => {
+  const trustProxy = process.env.TRUST_PROXY;
+  delete process.env.TRUST_PROXY;
+  const c = await newBusiness();
+  const p = await newProduct(c, { selling_price: 500000, tax_rate: 0 });
+  const bill = (await c.post('/api/bills', { bill_date: today, customer_name: 'Asha', items: [line(p, 1)] })).data.bill;
+  const copy = (who = c) => who.post(`/api/bills/${bill.id}/copy-pdf`, {});
+  // Never the real clipboard: a stand-in copy, and a folder of the test's own.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ebilling-clipboard-test-'));
+  const copied = [];
+  setClipboardCopier(async (file) => { copied.push(file); }, { folder });
+  try {
+    // The tests' browser is on this computer: it asks 127.0.0.1, from 127.0.0.1.
+    assert.equal((await c.get(`/api/bills/${bill.id}`)).data.clipboard_ready, true);
+    assert.equal((await copy()).status, 400, 'a draft has no number yet');
+    await c.post(`/api/bills/${bill.id}/finalize`, {});
+    assert.equal((await copy(await newBusiness())).status, 404, 'another business’s bill');
+
+    const r = await copy();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data, { file: 'INV-0001.pdf' });
+    assert.equal(copied.length, 1);
+    assert.equal(path.basename(copied[0]), 'INV-0001.pdf', 'the file keeps the bill’s name, which WhatsApp shows');
+    assert.ok(copied[0].startsWith(folder));
+    assert.equal(fs.readFileSync(copied[0]).subarray(0, 5).toString(), '%PDF-');
+
+    setClipboardCopier(async () => { throw new Error('The clipboard is busy.'); }, { folder });
+    const failed = await copy();
+    assert.equal(failed.status, 500);
+    assert.equal(failed.data.error.code, 'COPY_FAILED');
+  } finally {
+    setClipboardCopier(null);
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+
+  // Only for a browser on this same computer: not a phone on the network, nor anything coming through a proxy.
+  const req = (remoteAddress, hostname) => ({ socket: { remoteAddress }, hostname });
+  assert.equal(isSameComputer(req('127.0.0.1', 'localhost')), true);
+  assert.equal(isSameComputer(req('::1', '[::1]')), true);
+  assert.equal(isSameComputer(req('::ffff:127.0.0.1', '127.0.0.1')), true);
+  assert.equal(isSameComputer(req('192.168.1.20', '192.168.1.5')), false, 'a phone on the network');
+  assert.equal(isSameComputer(req('127.0.0.1', 'billing.example.com')), false, 'a proxy on this computer');
+  process.env.TRUST_PROXY = 'true';
+  try {
+    assert.equal(isSameComputer(req('127.0.0.1', 'localhost')), false, 'behind a proxy every request is from this computer');
+  } finally {
+    if (trustProxy === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = trustProxy;
   }
 });
 

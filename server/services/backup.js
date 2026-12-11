@@ -21,7 +21,7 @@ import { get, all, run, tx, iterate, nowIso, migrate, SCHEMA_VERSION } from '../
 import * as v from '../util.js';
 import { imageType } from './photos.js';
 import { webLink } from './bookings.js';
-import { billColor, upiId, website, reviewUrl, invoicePrefix } from './business.js';
+import { billColor, upiId, website, reviewUrl, instagram, invoicePrefix } from './business.js';
 import { CURRENCIES, isoDate } from '../../shared/format.js';
 
 /**
@@ -389,6 +389,7 @@ function restoreSettings(businessId, b) {
     name: String(b.name ?? '').trim().slice(0, 120) || now.name,
     website: checked(website, b.website, ''),
     review_url: checked(reviewUrl, b.review_url, ''),
+    instagram: checked(instagram, b.instagram, ''),
     upi_id: checked(upiId, b.upi_id, ''),
     bill_color: checked(billColor, b.bill_color, '#f26b1d'),
     bill_header: b.bill_header === 'light' ? 'light' : 'dark',
