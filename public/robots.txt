@@ -1,0 +1,5 @@
+# eBilling is private: nothing here is for search engines.
+# Customer bill links (/i/…) stay open to them only so they can read those pages' "noindex" and leave them out.
+User-agent: *
+Allow: /i/
+Disallow: /

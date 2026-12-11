@@ -14,7 +14,7 @@ eBilling: billing, job tracking and a day book for Devesh Digital Studio (a phot
 - `npm test`: runs `node --test test/*.test.js`. On Node 24, `node --test test/` does not work; pass the glob.
 - One test: `node --test --test-name-pattern="day book" test/api.test.js`.
 
-Requires Node ≥ 22.13. Environment: `PORT`, `DB_PATH` (default `data/ebilling.db`), `PUBLIC_URL` (base of share links sent on WhatsApp), `TRUST_PROXY`, `COOKIE_SECURE`, `NODE_ENV=production` (turns the demo login off), `DEMO_ACCOUNT=true|false`, `SMTP_*` / `MAIL_FROM` (the account backups are emailed from), `TZ`. Any of these can go in a git-ignored `.env` file (`server/env.js` loads it; `.env.example` lists them). When enabled, a shared demo login from `server/seed.js` is created on first start.
+Requires Node ≥ 22.13. Environment: `PORT`, `IP` (the address to listen on, which some hosts set), `DB_PATH` (default `data/ebilling.db`; may start with `~/`), `PUBLIC_URL` (base of share links sent on WhatsApp), `TRUST_PROXY` (how many proxies stand in front), `COOKIE_SECURE`, `NODE_ENV=production` (turns the demo login off), `DEMO_ACCOUNT=true|false`, `ALLOW_SIGNUP=true` (sign-up is closed without it), `SMTP_*` / `MAIL_FROM` (the account backups are emailed from), `TZ`. Any of these can go in a git-ignored `.env` file (`server/env.js` loads it; `.env.example` lists them). When enabled, a shared demo login from `server/seed.js` is created on first start.
 
 ## The local database is real business data
 
@@ -40,9 +40,17 @@ Requires Node ≥ 22.13. Environment: `PORT`, `DB_PATH` (default `data/ebilling.
 3. `csrfGuard`: every state-changing `/api` call (anything but GET, HEAD or OPTIONS) must send `X-Requested-With: fetch`, which `public/js/lib/api.js` always does.
 4. Auth routes, then `requireAuth` on each API router.
 5. The public share pages under `/i`, then static files.
-6. An SPA fallback that serves `index.html` for any other GET.
+6. An SPA fallback that serves `index.html` for any other GET or HEAD, with `X-Robots-Tag: noindex, nofollow`.
 
-To report errors, throw the helpers from `util.js`: `badRequest(message, field)`, `notFound`, `conflict(message, { code })`. The `field` lets the client show the message next to the right input.
+To report errors, throw the helpers from `util.js`: `badRequest(message, field)`, `notFound`, `conflict(message, { code })`. The `field` lets the client show the message next to the right input. Any other error answers 500 with a plain message and no code or details.
+
+**Online.** The same code runs on the owner's computer and on a host (the app folder is replaced on each update; the database lives outside it). These safeguards came from the server and must survive every change:
+- Sign-up is closed unless `ALLOW_SIGNUP=true` (`signupAllowed()` in `routes/auth.js`, checked before the body is read). `/auth/config` says `signup`, and the sign-in page offers "Create account" only then.
+- The demo login is off with `DEMO_ACCOUNT=false`, or without it when `NODE_ENV` is production or `PUBLIC_URL` is an internet address (`demoAccountEnabled`). While it's off, the public demo password never signs in (403 `DEMO_PASSWORD`): the owner's real bills may be in that login.
+- Sign-in limits (`server/auth.js`, in memory). One address and email gets 10 failures in 15 minutes. After 5 failures for an email from anywhere, each try waits twice as long (1 s … 15 minutes), so guessing from many addresses stays slow. A browser that has signed in to that login (device cookie `eb_dev`, path `/api/auth`, its MAC keyed by the password hash) or an address that did in the last 30 days skips the email's wait. Each try counts as a failure before the slow password check.
+- `TRUST_PROXY` is a number of proxies (`trustProxySetting`); `true` trusts any `X-Forwarded-For`, and `index.js` warns.
+- Search engines are turned away: `public/robots.txt` (it allows `/i/` so bill pages' noindex is read), the robots `<meta>` in `index.html` and the fallback's header.
+- `server/backup.js` is the host's nightly backup, run by a scheduled task. It writes `VACUUM INTO` one copy per weekday to `ebilling-backups` beside the database's folder. It stays in `server/` so it travels with each update.
 
 **Team logins (v15).** `users.role` is `owner` or `team`. A team login is for the studio's team: it looks at the jobs, and the one thing it can change is adding the customer's photo to a job.
 - `ownerOnly` (`server/auth.js`) guards every API router but `/api/auth` and `/api/view`, so a team login gets 403 everywhere else. Mount a new router with `requireAuth, ownerOnly` unless the team must see it.
@@ -187,4 +195,4 @@ The page also has a month calendar (`public/js/components/mini-calendar.js`, als
 
 ## Tests
 
-`test/api.test.js` starts the real app on an in-memory database (`openDb(':memory:')`, random port) and drives it over HTTP. Its `client()` keeps the session cookie and sends the CSRF header, and most tests create a fresh business with `newBusiness()`. `test/shared.test.js` covers the shared modules. Test dates use `today` (the UTC date), and the demo-account assertions depend on the data in `server/seed.js`.
+`test/api.test.js` starts the real app on an in-memory database (`openDb(':memory:')`, random port) and drives it over HTTP. Its `client()` keeps the session cookie and sends the CSRF header, and most tests create a fresh business with `newBusiness()`, which is why `before()` sets `ALLOW_SIGNUP=true`; `withEnv` changes environment variables for one step. `test/shared.test.js` covers the shared modules. Test dates use `today` (the UTC date), and the demo-account assertions depend on the data in `server/seed.js`.

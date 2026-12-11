@@ -10,14 +10,16 @@ const themeColor = document.querySelector('meta[name="theme-color"]');
 const APP_THEME_COLOR = themeColor?.getAttribute('content');
 
 export default async function authView(root, { mode, query, onAuthed }) {
-  document.title = mode === 'register' ? 'Create account · eBilling' : 'Sign in · eBilling';
   themeColor?.setAttribute('content', '#0d0a08');
-  let config = { demo: null };
+  let config = { demo: null, signup: false };
   try {
     config = await api('/auth/config');
   } catch {
-    // Demo hint is optional.
+    // The demo hint is optional, and sign-up stays closed.
   }
+  // Sign-up is closed unless the server has ALLOW_SIGNUP=true.
+  const signup = config.signup === true;
+  document.title = mode !== 'register' ? 'Sign in · eBilling' : signup ? 'Create account · eBilling' : 'Sign-up is closed · eBilling';
 
   const loginForm = html`
     <h2>Welcome back<span class="auth-dot">.</span></h2>
@@ -35,7 +37,12 @@ export default async function authView(root, { mode, query, onAuthed }) {
         (all clearly marked <span class="badge badge-demo">Demo</span>).
         <div><button type="button" class="btn btn-sm" data-demo>${icon('eye')}Use demo account</button></div>
       </div>` : ''}
-    <p class="auth-switch">New here? <a href="/register">Create a free account</a></p>`;
+    ${signup ? html`<p class="auth-switch">New here? <a href="/register">Create a free account</a></p>` : ''}`;
+
+  const signupClosed = html`
+    <h2>Sign-up is closed</h2>
+    <p class="sub">New accounts can't be made here. Ask the owner for a login.</p>
+    <p class="auth-switch">Have a login? <a href="/login">Sign in</a></p>`;
 
   const registerForm = html`
     <h2>Create your account<span class="auth-dot">.</span></h2>
@@ -76,11 +83,11 @@ export default async function authView(root, { mode, query, onAuthed }) {
         <p class="auth-foot">Your business data is private to your account.
           <a href="https://deveshstudio.com" target="_blank" rel="noopener">deveshstudio.com</a></p>
       </section>
-      <section class="auth-main"><div class="auth-card">${mode === 'register' ? registerForm : loginForm}</div></section>
+      <section class="auth-main"><div class="auth-card">${mode !== 'register' ? loginForm : signup ? registerForm : signupClosed}</div></section>
     </div>`);
 
   const form = root.querySelector('form');
-  form.addEventListener('submit', async (e) => {
+  form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearErrors(form);
     const data = formData(form);

@@ -21,7 +21,7 @@ Open http://localhost:3000. On first start the app creates a **demo login** with
 |---|---|
 | `demo@example.com` | `demo1234` |
 
-Or click **Create account** to register your own business. Tick "Add sample products & customers" if you want practice data; it can be removed later in **Settings → Demo data**.
+Sign-up is closed: the sign-in page has no **Create account** link until the app is started with `ALLOW_SIGNUP=true`. Start it that way once to make your own business's login (tick "Add sample products & customers" for practice data, which **Settings → Demo data** removes later), then start it again without it.
 
 Run the tests (API + calculation tests on an in-memory database):
 
@@ -172,11 +172,14 @@ Run behind HTTPS (nginx, Caddy, or a platform like Render or Railway) and set:
 |---|---|---|
 | `NODE_ENV` | `production` | Turns the shared demo login **off** (it's on by default only for local use) |
 | `PUBLIC_URL` | `https://billing.deveshstudio.com` | Base for invoice links sent on WhatsApp. Without it, local links like `http://localhost:3000/...` won't open for customers |
-| `TRUST_PROXY` | `true` | Behind a reverse proxy, so secure cookies and links are detected correctly |
+| `TRUST_PROXY` | `1` | How many proxies stand in front of eBilling, so the sign-in limits see each visitor's real address. Don't use `true`: then anyone can make up an address |
 | `COOKIE_SECURE` | `true` | Session cookie is only sent over HTTPS |
-| `PORT` | `3000` | Port to listen on |
-| `DB_PATH` | `/var/lib/ebilling/ebilling.db` | Where the SQLite file lives (back this up) |
-| `DEMO_ACCOUNT` | `false` / `true` | Force the demo login off or on |
+| `PORT`, `IP` | `3000` | Port (and address) to listen on; many hosts set them |
+| `DB_PATH` | `~/ebilling-data/ebilling.db` | Where the SQLite file lives, outside the app folder that each update replaces (`~/` is the home folder). Back it up |
+| `DEMO_ACCOUNT` | `false` | Keeps the demo login off. While it's off, `demo@example.com` never signs in with the public password. It's also off without this when `NODE_ENV` is production or `PUBLIC_URL` is on the internet |
+| `ALLOW_SIGNUP` | leave it out | Sign-up stays closed. Only `true` opens it, e.g. to make the first login on a new, empty database |
+
+For nightly backups on the server, schedule `node server/backup.js` with the same `DB_PATH`: it keeps one copy per weekday in an `ebilling-backups` folder beside the database's folder.
 
 **Backups:** each business can download its own backup in Settings → Backup & restore. For the whole server (every business and login), copy the database file while the app is stopped, or use `sqlite3 ebilling.db ".backup backup.db"` while it runs. Job photos and the logo are kept in the same file, so one backup has everything. A large backup is uploaded in one request (up to 1 GB), so a reverse proxy in front of the app must allow uploads that size on `/api/backup/check` (nginx: `client_max_body_size`).
 
@@ -190,7 +193,11 @@ Demo prices are illustrative; set your own in Inventory.
 
 ## Security notes
 
-- Passwords are hashed with scrypt. Sessions are random tokens stored hashed, in HttpOnly SameSite cookies, and expire after 30 days. Repeated failed sign-ins are rate-limited.
+- Passwords are hashed with scrypt. Sessions are random tokens stored hashed, in HttpOnly SameSite cookies, and expire after 30 days.
+- Sign-up is closed unless `ALLOW_SIGNUP=true`, and a closed server refuses it before looking at what was sent.
+- Failed sign-ins are limited. After 5 failures for an email, from anywhere, each further try waits twice as long as the one before (1 second, 2, 4 … up to 15 minutes), and one address can fail 10 times in 15 minutes. A browser that has signed in to that login before, or an address that has, isn't held up by others' failures.
+- With the demo login off, its public password never opens it, and the sign-in page stops offering "Use demo account" once its password has been changed.
+- The app tells search engines to stay away (robots.txt, `noindex`); customers' bill links are their own pages.
 - A team login is limited on the server, not only on screen: every part of the API except its own view of the jobs answers it with "not allowed", and that view never includes prices, payments or the full mobile number.
 - Every state-changing API call requires an `X-Requested-With` header (CSRF protection). A strict Content-Security-Policy is applied: no inline scripts, no framing.
 - All HTML output is escaped. CSV exports neutralise spreadsheet formulas. Logos must be real PNG or JPEG images of 1 MB or less.

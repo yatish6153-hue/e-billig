@@ -32,12 +32,22 @@ function securityHeaders(req, res, next) {
   next();
 }
 
+/**
+ * TRUST_PROXY: how many proxies sit in front of the app (1 on Hostinger), so req.ip is the visitor's address as
+ * the nearest proxy saw it. "true" trusts every X-Forwarded-For address, which a visitor can write themselves;
+ * it still works but index.js warns. Other text (e.g. "loopback") goes to Express as it is.
+ */
+export function trustProxySetting(value) {
+  if (!value) return undefined;
+  if (value === 'true' || value === 'false') return value === 'true';
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
+
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
-  if (process.env.TRUST_PROXY) {
-    app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? true : process.env.TRUST_PROXY);
-  }
+  const trustProxy = trustProxySetting(process.env.TRUST_PROXY);
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
   app.use(securityHeaders);
   app.use(express.json({ limit: '2mb' }));
 
@@ -70,11 +80,14 @@ export function createApp() {
   app.use('/shared', express.static(path.join(ROOT, 'shared')));
   app.use(express.static(PUBLIC_DIR, { index: false }));
 
-  // Single-page app: every other GET serves the shell; the client router takes over.
+  // Single-page app: every other GET (and HEAD, which link checkers use) serves the shell; the client router takes
+  // over. It is private, so search engines are told not to index it (robots.txt also turns them away).
   app.use((req, res, next) => {
-    if (req.method !== 'GET' || path.extname(req.path)) return next();
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || path.extname(req.path)) return next();
     res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    // With root, only the part below public/ is checked for dot-folders, so the app also runs from a path like ~/.apps/….
+    res.sendFile('index.html', { root: PUBLIC_DIR });
   });
 
   app.use((err, req, res, next) => {
@@ -89,13 +102,17 @@ export function createApp() {
     } else if (err.code === 'ERR_SQLITE_ERROR' && /UNIQUE constraint failed: stock_movements/.test(err.message)) {
       status = 409;
       message = 'Stock for this bill has already been updated.';
-    } else if (!(err instanceof HttpError) && status >= 500) {
+    }
+    // An unexpected error says nothing about itself to the visitor (its code could tell a stranger what happened).
+    const unexpected = !(err instanceof HttpError) && status >= 500;
+    if (unexpected) {
       console.error(err);
       message = 'Something went wrong on our side. Please try again.';
     }
     if (res.headersSent) return next(err);
     if (req.originalUrl.startsWith('/api')) {
-      return res.status(status).json({ error: { message, field: err.field, code: err.code, details: err.details } });
+      const about = unexpected ? {} : { field: err.field, code: err.code, details: err.details };
+      return res.status(status).json({ error: { message, ...about } });
     }
     res.status(status).type('text/plain').send(message);
   });

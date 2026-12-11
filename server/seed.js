@@ -20,10 +20,25 @@ export const DEMO_ACCOUNT = { email: 'demo@example.com', password: 'demo1234' };
 // Devesh Studio's logo (from deveshstudio.com), placed on a dark tile so its light lettering reads on white invoices.
 const DEMO_LOGO = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets', 'devesh-studio-logo.png');
 
-/** On by default for local use; off in production unless DEMO_ACCOUNT=true. */
+/**
+ * On by default for local use. DEMO_ACCOUNT=true or false decides; without it, the demo login is off when
+ * NODE_ENV is production or PUBLIC_URL is an address on the internet, whatever the letter case: its password is
+ * public, so a server that is online fails closed even if one setting is missed.
+ */
 export function demoAccountEnabled() {
-  if (process.env.DEMO_ACCOUNT) return process.env.DEMO_ACCOUNT === 'true';
-  return process.env.NODE_ENV !== 'production';
+  const flag = String(process.env.DEMO_ACCOUNT || '').trim().toLowerCase();
+  if (flag) return flag === 'true';
+  if (String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production') return false;
+  return !onlineAddress(process.env.PUBLIC_URL);
+}
+
+function onlineAddress(url) {
+  if (!url) return false;
+  try {
+    return !/^(localhost|127(\.\d+){3}|\[::1\])$|\.localhost$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
 }
 
 // Sample catalog for a photography & design studio: stocked goods plus services (no stock).

@@ -1,6 +1,7 @@
 // SQLite access via Node's built-in node:sqlite (no native build step).
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 let db = null;
@@ -455,7 +456,7 @@ const MIGRATIONS = [
   `
   ALTER TABLE businesses ADD COLUMN product_categories TEXT NOT NULL DEFAULT '';
   `,
-  // v19 — the link customers use to review the business (Google, say): bills show it with a QR code.
+  // v19 — the link customers use to review the business (Google, say): bills show a button that opens it.
   `
   ALTER TABLE businesses ADD COLUMN review_url TEXT NOT NULL DEFAULT '';
   `,
@@ -475,6 +476,15 @@ const MIGRATIONS = [
 
 /** The schema version the app runs (PRAGMA user_version after every migration). */
 export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/**
+ * Where the database lives: DB_PATH, by default data/ebilling.db. A leading "~/" is the home folder, so a host's
+ * database can sit outside the app folder that each deploy replaces.
+ */
+export function resolveDbPath(value = process.env.DB_PATH) {
+  const file = value || 'data/ebilling.db';
+  return file === '~' || /^~[\\/]/.test(file) ? path.join(os.homedir(), file.slice(1)) : file;
+}
 
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });

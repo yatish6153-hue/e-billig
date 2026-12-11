@@ -6,9 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, closeDb, get as dbGet, all as dbAll, run as dbRun } from '../server/db.js';
-import { createApp } from '../server/app.js';
-import { ensureDemoAccount, DEMO_ACCOUNT } from '../server/seed.js';
+import { openDb, closeDb, get as dbGet, all as dbAll, run as dbRun, resolveDbPath } from '../server/db.js';
+import { createApp, trustProxySetting } from '../server/app.js';
+import { ensureDemoAccount, demoAccountEnabled, DEMO_ACCOUNT } from '../server/seed.js';
+import { checkLoginAllowed, recordLoginFailure, emailWaitMs, resetLoginLimits } from '../server/auth.js';
 import { BACKUP_TABLES, NOT_IN_BACKUP } from '../server/services/backup.js';
 import { backupEmailDue } from '../server/services/backup-email.js';
 import { setMailTransport } from '../server/services/mail.js';
@@ -20,6 +21,8 @@ let server;
 let base;
 
 before(async () => {
+  // Most tests sign up a business of their own; a real server keeps sign-up closed (see the "online" tests).
+  process.env.ALLOW_SIGNUP = 'true';
   openDb(':memory:');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -1912,4 +1915,102 @@ test('account: the owner changes the email they sign in with, checked with their
   const t = client();
   await t.post('/api/auth/login', { email: teamEmail, password: 'teampass123' });
   assert.equal((await t.post('/api/auth/email', { email: `x${seq}@test.example`, current_password: 'teampass123' })).status, 403);
+});
+
+/** Sets environment variables for `fn`, then puts back what was there. */
+async function withEnv(values, fn) {
+  const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  const set = (entries) => {
+    for (const [key, value] of Object.entries(entries)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  set(values);
+  try {
+    return await fn();
+  } finally {
+    set(saved);
+  }
+}
+
+test('online: sign-up closed, the demo’s public password refused, and search engines turned away', async () => {
+  await ensureDemoAccount();
+  const anon = client();
+  try {
+    // Closed unless ALLOW_SIGNUP=true, before anything sent is looked at.
+    await withEnv({ ALLOW_SIGNUP: undefined }, async () => {
+      assert.equal((await anon.get('/api/auth/config')).data.signup, false);
+      const r = await anon.post('/api/auth/register', {});
+      assert.equal(r.status, 403);
+      assert.equal(r.data.error.code, 'SIGNUP_CLOSED');
+    });
+    assert.equal((await anon.get('/api/auth/config')).data.signup, true);
+
+    // With the demo login off, its public password never signs in, and the sign-in page doesn't offer it.
+    await withEnv({ DEMO_ACCOUNT: 'false' }, async () => {
+      assert.equal((await anon.get('/api/auth/config')).data.demo, null);
+      const r = await client().post('/api/auth/login', DEMO_ACCOUNT);
+      assert.equal(r.status, 403);
+      assert.equal(r.data.error.code, 'DEMO_PASSWORD');
+    });
+    assert.equal((await anon.get('/api/auth/config')).data.demo.email, DEMO_ACCOUNT.email);
+
+    // A sign-in remembers the browser for the sign-in limits, in a cookie only /api/auth sees.
+    const c = await newBusiness();
+    const email = (await c.get('/api/auth/me')).data.user.email;
+    const login = await client().post('/api/auth/login', { email, password: 'password123' });
+    assert.equal(login.status, 200);
+    assert.match(login.headers.get('set-cookie'), /eb_dev=\d+\.\d+\.[\w-]{43}; Path=\/api\/auth; HttpOnly/);
+  } finally {
+    resetLoginLimits();
+  }
+
+  // The app is private: robots.txt turns search engines away (bill links stay readable), and its pages say noindex.
+  assert.match(await (await fetch(`${base}/robots.txt`)).text(), /Disallow: \//);
+  const head = await fetch(`${base}/bills`, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('x-robots-tag'), 'noindex, nofollow');
+});
+
+test('online: host settings, and sign-in limits that slow guessing but not the owner', async () => {
+  // TRUST_PROXY is how many proxies stand in front ("true" still works); DB_PATH may start at the home folder.
+  assert.equal(trustProxySetting('1'), 1);
+  assert.equal(trustProxySetting('true'), true);
+  assert.equal(trustProxySetting('loopback'), 'loopback');
+  assert.equal(trustProxySetting(''), undefined);
+  assert.equal(resolveDbPath('~/ebilling-data/ebilling.db'), path.join(os.homedir(), 'ebilling-data/ebilling.db'));
+  assert.equal(resolveDbPath(''), 'data/ebilling.db');
+
+  // The demo login is off on a server that's online, even if one setting is missed.
+  await withEnv({ DEMO_ACCOUNT: undefined, NODE_ENV: undefined, PUBLIC_URL: 'https://billing.example.com' }, () => {
+    assert.equal(demoAccountEnabled(), false);
+    process.env.PUBLIC_URL = 'http://localhost:3000';
+    assert.equal(demoAccountEnabled(), true);
+    process.env.NODE_ENV = 'Production';
+    assert.equal(demoAccountEnabled(), false);
+    process.env.DEMO_ACCOUNT = 'true';
+    assert.equal(demoAccountEnabled(), true);
+  });
+
+  // After 5 failures for an email, from anywhere, each try waits twice as long: 1 s, 2 s … at most 15 minutes.
+  assert.deepEqual([4, 5, 6, 7].map(emailWaitMs), [0, 1000, 2000, 4000]);
+  assert.equal(emailWaitMs(40), 15 * 60_000);
+  const tooMany = (err) => err.status === 429 && err.code === 'TOO_MANY_TRIES';
+  try {
+    const email = 'owner@limits.example';
+    for (let i = 0; i < 5; i++) recordLoginFailure({ ip: `10.0.0.${i}`, email }, 0);
+    assert.throws(() => checkLoginAllowed({ ip: '10.0.0.9', email }, 500), tooMany);
+    assert.doesNotThrow(() => checkLoginAllowed({ ip: '10.0.0.9', email }, 1000), 'the wait is over');
+    // The owner's own browser, or an address that signed in to that login lately, skips that wait.
+    assert.doesNotThrow(() => checkLoginAllowed({ ip: '10.0.0.9', email, device: 'remembered' }, 500));
+    assert.doesNotThrow(() => checkLoginAllowed({ ip: '10.0.0.9', email, known: true }, 500));
+    // One address and email: 10 failures in 15 minutes, then it waits them out, known or not.
+    const attempt = { ip: '10.0.1.1', email: 'other@limits.example', known: true };
+    for (let i = 0; i < 10; i++) recordLoginFailure(attempt, 0);
+    assert.throws(() => checkLoginAllowed(attempt, 1000), tooMany);
+    assert.doesNotThrow(() => checkLoginAllowed(attempt, 15 * 60_000));
+  } finally {
+    resetLoginLimits();
+  }
 });

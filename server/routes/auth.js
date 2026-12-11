@@ -2,8 +2,9 @@ import express from 'express';
 import { get, run, tx } from '../db.js';
 import * as v from '../util.js';
 import {
-  hashPassword, verifyPassword, startSession, endSession, requireAuth, ownerOnly,
-  checkLoginAllowed, recordLoginFailure, clearLoginFailures,
+  hashPassword, verifyPassword, startSession, endSession, sessionUser, requireAuth, ownerOnly,
+  checkLoginAllowed, recordLoginFailure, clearLoginFailures, knownDevice, rememberDevice, forgetDevice,
+  knownAddress, rememberAddress,
 } from '../auth.js';
 import { getBusiness, serializeBusiness } from '../services/business.js';
 import { seedDemoCatalog, DEMO_ACCOUNT, demoAccountEnabled } from '../seed.js';
@@ -21,6 +22,14 @@ function readPreferences(value) {
 }
 
 const router = express.Router();
+
+/**
+ * Sign-up is closed unless ALLOW_SIGNUP=true, on an empty database too: the owner sets it for the one sign-up
+ * that makes their account, then removes it. Logins that already exist, team logins and the demo login don't need it.
+ */
+export function signupAllowed() {
+  return process.env.ALLOW_SIGNUP === 'true';
+}
 
 export function password(value, field = 'password', label = 'Password') {
   if (typeof value !== 'string' || value.length < 8) throw v.badRequest(`${label} must be at least 8 characters.`, field);
@@ -58,11 +67,35 @@ export function mePayload(userId) {
   };
 }
 
-router.get('/config', (req, res) => {
-  res.json(demoAccountEnabled() ? { demo: { email: DEMO_ACCOUNT.email, password: DEMO_ACCOUNT.password } } : { demo: null });
+let demoCheck = { hash: null, isPublic: false };
+
+/**
+ * Whether the demo login still has its published password. Once the owner changes it (their real bills may be in
+ * that login), the sign-in page stops offering "Use demo account", which would only fail and count against them.
+ * Checked once per stored hash, since the check is slow.
+ */
+export async function demoPasswordStillPublic() {
+  const user = get('SELECT password_hash FROM users WHERE email = ?', DEMO_ACCOUNT.email);
+  if (!user) return false;
+  if (demoCheck.hash !== user.password_hash) {
+    demoCheck = { hash: user.password_hash, isPublic: await verifyPassword(DEMO_ACCOUNT.password, user.password_hash) };
+  }
+  return demoCheck.isPublic;
+}
+
+router.get('/config', async (req, res) => {
+  const demo = demoAccountEnabled() && (await demoPasswordStillPublic());
+  res.json({
+    demo: demo ? { email: DEMO_ACCOUNT.email, password: DEMO_ACCOUNT.password } : null,
+    signup: signupAllowed(),
+  });
 });
 
 router.post('/register', async (req, res) => {
+  // Before anything sent is looked at, so a closed server says nothing about which emails have logins.
+  if (!signupAllowed()) {
+    throw new v.HttpError(403, 'Sign-up is closed. Ask the owner for a login.', { code: 'SIGNUP_CLOSED' });
+  }
   const b = req.body || {};
   const businessName = v.text(b.business_name, 'business_name', 'Business name', { max: 120, required: true });
   const name = v.text(b.name, 'name', 'Your name', { max: 80, required: true });
@@ -81,6 +114,8 @@ router.post('/register', async (req, res) => {
     return uid;
   });
   startSession(req, res, userId);
+  rememberDevice(req, res, { id: userId, password_hash: hash });
+  rememberAddress({ ip: req.ip, email });
   res.status(201).json(mePayload(userId));
 });
 
@@ -88,21 +123,29 @@ router.post('/login', async (req, res) => {
   const b = req.body || {};
   const email = v.email(b.email, 'email', 'Email', { required: true });
   if (typeof b.password !== 'string' || !b.password) throw v.badRequest('Password is required.', 'password');
-  const key = `${req.ip}|${email}`;
-  checkLoginAllowed(key);
   const user = get('SELECT id, password_hash FROM users WHERE email = ?', email);
+  const attempt = { ip: req.ip, email, device: knownDevice(req, user), known: knownAddress(req.ip, email) };
+  checkLoginAllowed(attempt);
+  // Counted as a failure before the password check, which is slow: tries sent at the same moment would otherwise
+  // all pass the limits before the first one is counted. The right password takes it off again below.
+  recordLoginFailure(attempt);
   const ok = user ? await verifyPassword(b.password, user.password_hash) : await verifyPassword(b.password, 'scrypt$AAAA$AAAA');
-  if (!user || !ok) {
-    recordLoginFailure(key);
-    throw new v.HttpError(401, 'Incorrect email or password.', { code: 'BAD_CREDENTIALS' });
+  if (!user || !ok) throw new v.HttpError(401, 'Incorrect email or password.', { code: 'BAD_CREDENTIALS' });
+  // With the demo login off (online), its published password never opens it: the owner's real bills are in that business.
+  if (!demoAccountEnabled() && email === DEMO_ACCOUNT.email && b.password === DEMO_ACCOUNT.password) {
+    throw new v.HttpError(403, 'This login still has the public demo password. On your own computer, sign in and change it in Settings → Account, then upload the database again.', { code: 'DEMO_PASSWORD' });
   }
-  clearLoginFailures(key);
+  clearLoginFailures(attempt);
+  rememberAddress(attempt);
   startSession(req, res, user.id);
+  rememberDevice(req, res, user);
   res.json(mePayload(user.id));
 });
 
 router.post('/logout', (req, res) => {
+  const user = sessionUser(req);
   endSession(req, res);
+  if (user) forgetDevice(req, res, user.id);
   res.json({ ok: true });
 });
 
@@ -133,10 +176,11 @@ router.post('/password', requireAuth, ownerOnly, async (req, res) => {
   }
   const hash = await hashPassword(next);
   run('UPDATE users SET password_hash = ? WHERE id = ?', hash, req.user.id);
-  // Sign out other devices, keep this session.
+  // Sign out other devices, keep this session. The new password retires every remembered browser but this one.
   endSession(req, res);
   run('DELETE FROM sessions WHERE user_id = ?', req.user.id);
   startSession(req, res, req.user.id);
+  rememberDevice(req, res, { id: req.user.id, password_hash: hash });
   res.json({ ok: true });
 });
 
